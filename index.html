@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Radar Chart Dashboard</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, sans-serif; }
+  body { background: #0b0f17; color: #e2e8f0; padding: 20px; min-height: 100vh; }
+  h1 { font-size: 1.25rem; margin-bottom: 16px; font-weight: 600; color: #f8fafc; }
+  .grid { display: grid; grid-template-columns: 360px 1fr; gap: 20px; max-width: 1200px; margin: 0 auto; }
+  .card { background: #131a26; border: 1px solid #243044; border-radius: 10px; padding: 16px; }
+  .row { display: flex; gap: 10px; margin-bottom: 12px; align-items: end; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 0.78rem; color: #94a3b8; flex: 1; }
+  input[type="number"], input[type="text"] {
+    background: #0b0f17; border: 1px solid #2d3b52; color: #f1f5f9;
+    padding: 7px 9px; border-radius: 6px; font-size: 0.85rem; width: 100%;
+  }
+  input:disabled { opacity: 0.4; cursor: not-allowed; }
+  .metrics { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; margin-bottom: 14px; }
+  .m-item { display: grid; grid-template-columns: 22px 1fr 84px; gap: 8px; align-items: center; }
+  .m-item input[type="checkbox"] { width: 16px; height: 16px; accent-color: #22c55e; cursor: pointer; }
+  button {
+    width: 100%; padding: 10px; border: none; border-radius: 6px; font-weight: 600;
+    background: #16a34a; color: #fff; cursor: pointer; font-size: 0.9rem;
+  }
+  button:hover { background: #15803d; }
+  .err { color: #f87171; font-size: 0.8rem; margin-top: 8px; min-height: 18px; }
+  .chart-wrap { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  canvas { max-width: 100%; height: auto; }
+  .legend { display: flex; gap: 14px; font-size: 0.78rem; color: #cbd5e1; margin-top: 8px; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; }
+  .log-card { grid-column: 1 / -1; }
+  .log-list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: auto; margin-top: 10px; }
+  .log-entry { background: #0b0f17; border: 1px solid #1e293b; border-radius: 6px; padding: 10px; font-size: 0.82rem; display: flex; gap: 10px; align-items: baseline; }
+  .log-num { color: #64748b; font-weight: 600; min-width: 24px; }
+  .up { color: #4ade80; }
+  .down { color: #f87171; }
+  .flat { color: #94a3b8; }
+  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="grid">
+  <div class="card">
+    <h1>Radar Controls</h1>
+    <div class="row">
+      <label>Metrics Count<input id="count" type="number" min="3" max="16" value="5"></label>
+      <label>Min Scale<input id="minVal" type="number" value="0"></label>
+      <label>Max Scale<input id="maxVal" type="number" value="100"></label>
+    </div>
+    <div id="metrics" class="metrics"></div>
+    <button id="applyBtn">Make Changes</button>
+    <div id="err" class="err"></div>
+  </div>
+  <div class="card chart-wrap">
+    <canvas id="radar" width="520" height="520"></canvas>
+    <div class="legend">
+      <span><i class="dot" style="background:#ef4444"></i>Low</span>
+      <span><i class="dot" style="background:#eab308"></i>Mid-Low</span>
+      <span><i class="dot" style="background:#22c55e"></i>Mid-High</span>
+      <span><i class="dot" style="background:#a855f7"></i>High</span>
+    </div>
+  </div>
+  <div class="card log-card">
+    <h1>Metric Change Log</h1>
+    <div id="log" class="log-list"><div class="flat">Enter values for all enabled metrics and click "Make Changes".</div></div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const state = {
+  min: 0,
+  max: 100,
+  metrics: [
+    { id: 1, name: "Speed", enabled: true, draft: "65", committed: 65 },
+    { id: 2, name: "Power", enabled: true, draft: "80", committed: 80 },
+    { id: 3, name: "Defense", enabled: true, draft: "45", committed: 45 },
+    { id: 4, name: "Stamina", enabled: true, draft: "70", committed: 70 },
+    { id: 5, name: "Agility", enabled: true, draft: "55", committed: 55 }
+  ],
+  nextId: 6,
+  logs: []
+};
+
+const rings = [
+  { p: 1, fill: "#2e1065", stroke: "#a855f7" },
+  { p: 0.75, fill: "#052e16", stroke: "#22c55e" },
+  { p: 0.5, fill: "#422006", stroke: "#eab308" },
+  { p: 0.25, fill: "#450a0a", stroke: "#ef4444" }
+];
+
+function activeMetrics() {
+  return state.metrics.filter(m => m.enabled);
+}
+
+function renderControls() {
+  const box = $("metrics");
+  box.innerHTML = "";
+  const enabledCount = activeMetrics().length;
+  state.metrics.forEach(m => {
+    const row = document.createElement("div");
+    row.className = "m-item";
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = m.enabled;
+    cb.onchange = () => {
+      if (!cb.checked && enabledCount <= 3) {
+        cb.checked = true;
+        $("err").textContent = "Minimum 3 metrics must stay enabled.";
+        return;
+      }
+      $("err").textContent = "";
+      m.enabled = cb.checked;
+      renderControls();
+      drawRadar();
+    };
+
+    const nameIn = document.createElement("input");
+    nameIn.type = "text";
+    nameIn.value = m.name;
+    nameIn.disabled = !m.enabled;
+    nameIn.oninput = () => {
+      m.name = nameIn.value || "Metric";
+      drawRadar();
+    };
+
+    const valIn = document.createElement("input");
+    valIn.type = "number";
+    valIn.placeholder = `${state.min}-${state.max}`;
+    valIn.value = m.draft;
+    valIn.disabled = !m.enabled;
+    valIn.oninput = () => { m.draft = valIn.value; };
+
+    row.append(cb, nameIn, valIn);
+    box.appendChild(row);
+  });
+}
+
+function drawRadar() {
+  const canvas = $("radar");
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width, h = canvas.height, cx = w / 2, cy = h / 2, R = 175;
+  ctx.clearRect(0, 0, w, h);
+
+  const list = activeMetrics();
+  const n = list.length;
+  const angle = i => -Math.PI / 2 + (i * 2 * Math.PI) / n;
+
+  rings.forEach(r => {
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const a = angle(i);
+      const x = cx + Math.cos(a) * R * r.p;
+      const y = cy + Math.sin(a) * R * r.p;
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = r.fill;
+    ctx.fill();
+    ctx.strokeStyle = r.stroke;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  });
+
+  ctx.strokeStyle = "#475569";
+  ctx.lineWidth = 1;
+  list.forEach((m, i) => {
+    const a = angle(i);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(a) * R, cy + Math.sin(a) * R);
+    ctx.stroke();
+
+    const lx = cx + Math.cos(a) * (R + 28);
+    const ly = cy + Math.sin(a) * (R + 28);
+    ctx.fillStyle = "#e2e8f0";
+    ctx.font = "12px system-ui, sans-serif";
+    ctx.textAlign = Math.cos(a) > 0.2 ? "left" : Math.cos(a) < -0.2 ? "right" : "center";
+    ctx.textBaseline = Math.sin(a) > 0.2 ? "top" : Math.sin(a) < -0.2 ? "bottom" : "middle";
+    const labelVal = m.committed === null ? "-" : m.committed;
+    ctx.fillText(`${m.name} (${labelVal})`, lx, ly);
+  });
+
+  const span = Math.max(1e-9, state.max - state.min);
+  const pts = list.map((m, i) => {
+    const v = m.committed === null ? state.min : Math.min(state.max, Math.max(state.min, m.committed));
+    const ratio = (v - state.min) / span;
+    const a = angle(i);
+    return { x: cx + Math.cos(a) * R * ratio, y: cy + Math.sin(a) * R * ratio };
+  });
+
+  if (pts.length >= 3) {
+    const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, R);
+    grad.addColorStop(0, "rgba(239, 68, 68, 0.78)");
+    grad.addColorStop(0.35, "rgba(234, 179, 8, 0.78)");
+    grad.addColorStop(0.7, "rgba(34, 197, 94, 0.78)");
+    grad.addColorStop(1, "rgba(168, 85, 247, 0.78)");
+
+    ctx.beginPath();
+    pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.strokeStyle = "#f8fafc";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = "#f8fafc";
+    pts.forEach(p => {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+}
+
+function renderLogs() {
+  const box = $("log");
+  if (!state.logs.length) return;
+  box.innerHTML = state.logs.map(entry => `
+    <div class="log-entry">
+      <span class="log-num">#${entry.num}</span>
+      <div>${entry.items.join(" &nbsp;|&nbsp; ")}</div>
+    </div>
+  `).join("");
+}
+
+$("count").onchange = () => {
+  let target = parseInt($("count").value, 10);
+  if (isNaN(target) || target < 3) target = 3;
+  if (target > 16) target = 16;
+  $("count").value = target;
+
+  while (state.metrics.length < target) {
+    state.metrics.push({
+      id: state.nextId,
+      name: `Metric ${state.nextId}`,
+      enabled: true,
+      draft: "",
+      committed: null
+    });
+    state.nextId++;
+  }
+  if (state.metrics.length > target) {
+    state.metrics = state.metrics.slice(0, target);
+    let enabled = activeMetrics().length;
+    for (let i = 0; i < state.metrics.length && enabled < 3; i++) {
+      if (!state.metrics[i].enabled) {
+        state.metrics[i].enabled = true;
+        enabled++;
+      }
+    }
+  }
+  renderControls();
+  drawRadar();
+};
+
+const updateScale = () => {
+  const mn = parseFloat($("minVal").value);
+  const mx = parseFloat($("maxVal").value);
+  if (isNaN(mn) || isNaN(mx) || mn >= mx) {
+    $("err").textContent = "Max Scale must be greater than Min Scale.";
+    return;
+  }
+  $("err").textContent = "";
+  state.min = mn;
+  state.max = mx;
+  renderControls();
+  drawRadar();
+};
+$("minVal").onchange = updateScale;
+$("maxVal").onchange = updateScale;
+
+$("applyBtn").onclick = () => {
+  if (state.min >= state.max) {
+    $("err").textContent = "Fix Min/Max scale before applying.";
+    return;
+  }
+  const enabled = activeMetrics();
+  for (const m of enabled) {
+    if (m.draft === "" || isNaN(Number(m.draft))) {
+      $("err").textContent = `Enter a numeric value for "${m.name}".`;
+      return;
+    }
+    const v = Number(m.draft);
+    if (v < state.min || v > state.max) {
+      $("err").textContent = `"${m.name}" must be between ${state.min} and ${state.max}.`;
+      return;
+    }
+  }
+  $("err").textContent = "";
+
+  const items = enabled.map(m => {
+    const next = Number(m.draft);
+    const prev = m.committed;
+    m.committed = next;
+    if (prev === null) return `<strong>${m.name}</strong>: ${next} <span class="up">(set)</span>`;
+    const diff = +(next - prev).toFixed(2);
+    if (diff > 0) return `<strong>${m.name}</strong>: ${prev} &rarr; ${next} <span class="up">(+${diff})</span>`;
+    if (diff < 0) return `<strong>${m.name}</strong>: ${prev} &rarr; ${next} <span class="down">(${diff})</span>`;
+    return `<strong>${m.name}</strong>: ${next} <span class="flat">(0)</span>`;
+  });
+
+  state.logs.unshift({ num: state.logs.length + 1, items });
+  drawRadar();
+  renderLogs();
+};
+
+renderControls();
+drawRadar();
+</script>
+</body>
+</html>
